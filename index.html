@@ -738,11 +738,22 @@
     if (stream) stopCamera();
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: SHOT_W, height: SHOT_H, facingMode: "user" },
+        // 4:3을 우선 요청 (카메라가 지원하지 않으면 아래에서 4:3로 잘라 씀)
+        video: {
+          width: { ideal: SHOT_W },
+          height: { ideal: SHOT_H },
+          aspectRatio: { ideal: SHOT_W / SHOT_H },
+          facingMode: "user"
+        },
         audio: false
       });
       video.srcObject = stream;
       await video.play();
+
+      // 비디오 요소 크기를 실제 카메라 해상도에 맞춰야
+      // 얼굴 인식 좌표가 찌그러지지 않은 원본 기준으로 나옴
+      video.width = video.videoWidth;
+      video.height = video.videoHeight;
 
       if (!facemesh) {
         facemesh = ml5.facemesh(video, () => {
@@ -772,15 +783,34 @@
   }
 
   // 실시간: 좌우반전 비디오 + 얼굴 필터 + 컷별 캐릭터 배경
+  // 카메라 영상에서 가운데 4:3 영역 계산 (16:9, 세로 화면 등 어떤 비율이 와도 찌그러지지 않게)
+  function getCropRect() {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const target = SHOT_W / SHOT_H;
+    if (!vw || !vh) return { sx: 0, sy: 0, sw: SHOT_W, sh: SHOT_H };
+    if (vw / vh > target) {          // 옆으로 긴 영상 → 좌우를 자름
+      const sw = vh * target;
+      return { sx: (vw - sw) / 2, sy: 0, sw, sh: vh };
+    } else {                         // 세로로 긴 영상 → 위아래를 자름
+      const sh = vw / target;
+      return { sx: 0, sy: (vh - sh) / 2, sw: vw, sh };
+    }
+  }
+
   function renderCameraLoop() {
+    const crop = getCropRect();
     camCtx.save();
     camCtx.translate(cameraCanvas.width, 0);
     camCtx.scale(-1, 1);
-    camCtx.drawImage(video, 0, 0, cameraCanvas.width, cameraCanvas.height);
+    camCtx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh,
+                     0, 0, cameraCanvas.width, cameraCanvas.height);
 
     const filter = cutFilters[getActiveCut()];
     if (predictions.length > 0 && filter !== "none") {
-      drawFaceFilter(camCtx, predictions[0].scaledMesh, filter);
+      // 원본 영상 좌표 → 잘라낸 4:3 화면 좌표로 변환 (가로세로 같은 배율)
+      const k = cameraCanvas.width / crop.sw;
+      const kp = predictions[0].scaledMesh.map(p => [(p[0] - crop.sx) * k, (p[1] - crop.sy) * k]);
+      drawFaceFilter(camCtx, kp, filter);
     }
     camCtx.restore();
 
